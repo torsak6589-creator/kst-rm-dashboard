@@ -509,6 +509,10 @@ tr:hover td{background:rgba(200,152,42,.03)}
         <option value="กุ้งขาว">กุ้งขาว</option>
         <option value="กุ้งกุลาดำ">กุ้งกุลาดำ</option>
       </select>
+      <div style="margin-left:auto;display:flex;gap:6px">
+        <button class="btn-refresh" onclick="rcExportCSV()" aria-label="ดาวน์โหลด CSV ข้อมูลราคาเปรียบเทียบ" style="padding:4px 10px;font-size:11px">⬇ CSV</button>
+        <button class="btn-check" id="rcPdfBtn" onclick="rcExportPDF()" aria-label="ดาวน์โหลด PDF รายงานราคาเปรียบเทียบ" style="padding:4px 10px;font-size:11px">⬇ PDF</button>
+      </div>
     </div>
     <div class="tw"><table id="rcTable">
       <thead><tr>
@@ -1858,6 +1862,20 @@ function _renderTab5(){
         y:{grid:{color:'rgba(0,0,0,.08)'},ticks:{callback:v=>'฿'+v,color:'#7A8CA3',font:{size:9}}}
       }}});
 
+  // เก็บข้อมูลที่กรองแล้วไว้สำหรับ Export CSV / PDF (ตรงกับที่แสดงบนจอ)
+  _rcExport = {
+    selMon, selSp, kpiMon, avgP, fcAvg, diff, farms, lots:kpiData.length,
+    rows: filt.map(r=>{
+      const fc = _getForecastPrice(r[2],r[5],r[6],r[0].slice(0,7));
+      const fcP = fc ? fc.price : null;
+      const d = fcP ? Math.round((r[4]-fcP)*10)/10 : null;
+      return {date:r[0], farm:r[1], species:r[5], type:r[6]||'', size:r[2], weight:r[3], price:r[4],
+              fcPrice:fcP, fcType:fc?fc.priceType:'', fcSize:fc?fc.sizeRange:'', fcMonth:fc?fc.month:'',
+              diff:d, diffPct:(fcP&&d!==null)?Math.round(d/fcP*1000)/10:null,
+              diffVal:(d!==null)?Math.round(d*r[3]*100)/100:null};
+    })
+  };
+
   // Table
   const tbody = document.getElementById('rcBody');
   if(!tbody) return;
@@ -1877,6 +1895,135 @@ function _renderTab5(){
       '<td '+diffCls+'>'+(diff2!==null?(diff2>0?'+':'')+diff2.toFixed(1)+' ฿':'—')+'<\/td>'+
     '<\/tr>';
   }).join('');
+}
+
+/* ══════ TAB 5: EXPORT CSV / PDF ══════ */
+let _rcExport = null;
+function _rcEnsureExport(){
+  if(!_rcExport || !_rcExport.rows) _renderTab5();
+  if(!_rcExport || !_rcExport.rows || !_rcExport.rows.length){ alert('ไม่มีข้อมูลราคาเปรียบเทียบสำหรับ Export'); return null; }
+  return _rcExport;
+}
+function _rcFileTag(ex){
+  // ใช้ชื่อไฟล์ภาษาอังกฤษ — บางเบราว์เซอร์ตัดชื่อไฟล์ภาษาไทยทิ้งเหลือแค่ "download"
+  const SP_EN = {'กุ้งขาว':'White','กุ้งกุลาดำ':'BlackTiger'};
+  const sp = ex.selSp==='all' ? 'AllSpecies' : (SP_EN[ex.selSp]||'Species');
+  const mon = ex.selMon==='all' ? 'AllMonths' : ex.selMon;
+  return 'KST_PriceCompare_'+mon+'_'+sp;
+}
+function _rcDownload(blob, name){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob); a.download=name;
+  document.body.appendChild(a); a.click();
+  setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},1500);
+}
+function rcExportCSV(){
+  const ex=_rcEnsureExport(); if(!ex) return;
+  const esc=v=>{ if(v===null||v===undefined) return ''; const t=String(v); return /[",\n\r]/.test(t)?'"'+t.replace(/"/g,'""')+'"':t; };
+  const head=['วันที่','Farm Code','ชนิด','ประเภท RM','ขนาด (ตัว/กก.)','น้ำหนัก (กก.)','ราคาถ่วงน้ำหนัก (฿/กก.)',
+              'ราคาคาดการณ์ (฿/กก.)','ประเภทราคาคาดการณ์','Size อ้างอิงคาดการณ์','เดือนคาดการณ์',
+              'ส่วนต่าง (฿/กก.)','ส่วนต่าง (%)','มูลค่าส่วนต่าง (฿)'];
+  const lines=[head.map(esc).join(',')];
+  ex.rows.forEach(r=>lines.push([r.date,r.farm,r.species,r.type,r.size,r.weight,r.price,r.fcPrice,r.fcType,r.fcSize,r.fcMonth,r.diff,r.diffPct,r.diffVal].map(esc).join(',')));
+  // ﻿ (BOM) ให้ Excel อ่านภาษาไทยถูกต้อง
+  _rcDownload(new Blob(['﻿'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}), _rcFileTag(ex)+'.csv');
+}
+function _rcLoadScript(src){
+  return new Promise((ok,ng)=>{
+    if(document.querySelector('script[src="'+src+'"]')) return ok();
+    const s=document.createElement('script'); s.src=src; s.onload=ok; s.onerror=()=>ng(new Error('โหลดไม่สำเร็จ: '+src));
+    document.head.appendChild(s);
+  });
+}
+async function rcExportPDF(){
+  const ex=_rcEnsureExport(); if(!ex) return;
+  const btn=document.getElementById('rcPdfBtn'); const btnTxt=btn?btn.textContent:'';
+  if(btn){ btn.disabled=true; btn.textContent='⏳ กำลังสร้าง PDF...'; }
+  let host=null;
+  try{
+    await _rcLoadScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+    await _rcLoadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+    const { jsPDF } = window.jspdf;
+    const W=1123, H=794; // A4 แนวนอน @96dpi
+    const f=(v,d)=>v===null||v===undefined?'—':Number(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+    const sgn=v=>v===null?'—':(v>0?'+':'')+f(v,1);
+    const sp = ex.selSp==='all'?'ทุกชนิด':ex.selSp, mon = ex.selMon==='all'?'ทุกเดือน':ex.selMon;
+    const now=new Date().toLocaleString('th-TH');
+    const totW=ex.rows.reduce((s,r)=>s+r.weight,0);
+    const cmp=ex.rows.filter(r=>r.diff!==null);
+    const totDiffVal=cmp.reduce((s,r)=>s+r.diffVal,0);
+    const cheaper=cmp.filter(r=>r.diff<0).length, dearer=cmp.filter(r=>r.diff>0).length;
+
+    host=document.createElement('div');
+    host.style.cssText='position:fixed;left:-20000px;top:0;z-index:-1;';
+    document.body.appendChild(host);
+    const pageCss='width:'+W+'px;height:'+H+'px;box-sizing:border-box;padding:28px 34px;background:#fff;color:#1A202C;font-family:"Noto Sans Thai","Space Grotesk",sans-serif;font-size:11px;position:relative;';
+    const title='<div style="display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #C8982A;padding-bottom:6px;margin-bottom:12px">'+
+      '<div><div style="font-size:17px;font-weight:700;color:#8B6318">KST — รายงานเปรียบเทียบราคา RM-RECEIVE vs ราคาคาดการณ์</div>'+
+      '<div style="color:#4A5568;margin-top:2px">เดือน: <b>'+mon+'</b> &nbsp;|&nbsp; ชนิด: <b>'+sp+'</b> &nbsp;|&nbsp; '+ex.rows.length.toLocaleString()+' รายการ</div></div>'+
+      '<div style="color:#7A8CA3;text-align:right">พิมพ์เมื่อ '+now+'</div></div>';
+    const kpi=(l,v,sub,c)=>'<div style="flex:1;border:1px solid #E2E8F0;border-top:3px solid '+c+';border-radius:6px;padding:10px 12px">'+
+      '<div style="color:#7A8CA3;font-size:10px">'+l+'</div><div style="font-size:20px;font-weight:700;margin:2px 0">'+v+'</div><div style="color:#7A8CA3;font-size:10px">'+sub+'</div></div>';
+    const diffC = ex.diff<0?'#00A37A':ex.diff>0?'#D9363E':'#A0AEC0';
+    const img=id=>{const c=document.getElementById(id); try{return c&&c.width?c.toDataURL('image/png'):'';}catch(e){return '';}};
+    const chartBox=(t,src)=>'<div style="flex:1;border:1px solid #E2E8F0;border-radius:6px;padding:8px 10px"><div style="font-weight:600;margin-bottom:4px">'+t+'</div>'+
+      (src?'<img src="'+src+'" style="width:100%;height:250px;object-fit:contain">':'<div style="height:250px;color:#A0AEC0;display:flex;align-items:center;justify-content:center">ไม่มีกราฟ</div>')+'</div>';
+
+    const pages=[];
+    // หน้า 1: สรุป KPI + กราฟ
+    pages.push('<div style="'+pageCss+'">'+title+
+      '<div style="display:flex;gap:10px;margin-bottom:12px">'+
+        kpi('ราคาเฉลี่ยถ่วงน้ำหนัก (ซื้อจริง)', ex.avgP?'฿'+f(ex.avgP,1):'—','฿/กก. เดือน '+ex.kpiMon,'#C8982A')+
+        kpi('ราคาคาดการณ์ (ถ่วงน้ำหนัก)', ex.fcAvg?'฿'+f(ex.fcAvg,1):'—','฿/กก. เดือน '+ex.kpiMon,'#00BCD4')+
+        kpi('ต่างจากคาดการณ์', ex.diff?sgn(ex.diff)+' ฿':'—', ex.diff<0?'ซื้อถูกกว่าคาดการณ์':ex.diff>0?'ซื้อแพงกว่าคาดการณ์':'฿/กก.',diffC)+
+        kpi('Farms / Lots', ex.farms+' / '+ex.lots,'เดือน '+ex.kpiMon,'#F0A030')+
+      '</div>'+
+      '<div style="display:flex;gap:10px;margin-bottom:12px">'+
+        kpi('น้ำหนักรวม (ตามตัวกรอง)', f(totW,0),'กก.','#718096')+
+        kpi('Lot ที่ซื้อถูกกว่าคาดการณ์', cheaper.toLocaleString(),'จาก '+cmp.length.toLocaleString()+' lot ที่มีราคาคาดการณ์','#00A37A')+
+        kpi('Lot ที่ซื้อแพงกว่าคาดการณ์', dearer.toLocaleString(),'จาก '+cmp.length.toLocaleString()+' lot ที่มีราคาคาดการณ์','#D9363E')+
+        kpi('มูลค่าส่วนต่างรวม', (totDiffVal>0?'+':'')+f(totDiffVal,0)+' ฿','Σ(ส่วนต่าง × น้ำหนัก)', totDiffVal<0?'#00A37A':totDiffVal>0?'#D9363E':'#A0AEC0')+
+      '</div>'+
+      '<div style="display:flex;gap:10px">'+
+        chartBox('ราคาถ่วงน้ำหนักรายวัน vs ราคาคาดการณ์ (size 50-70)', img('cRcTrend'))+
+        chartBox('ราคาถ่วงน้ำหนักตาม Size (เดือน '+ex.kpiMon+')', img('cRcSize'))+
+      '</div></div>');
+
+    // หน้าตาราง
+    const PER=27;
+    const th='<tr style="background:#1A2B45;color:#fff">'+['วันที่','Farm Code','ชนิด','ประเภท RM','ขนาด<br>(ตัว/กก.)','น้ำหนัก<br>(กก.)','ราคาถ่วงน้ำหนัก<br>(฿/กก.)','ราคาคาดการณ์<br>(฿/กก.)','ประเภทราคาคาดการณ์','ส่วนต่าง<br>(฿/กก.)','ส่วนต่าง<br>(%)','มูลค่าส่วนต่าง<br>(฿)']
+      .map(h=>'<th style="padding:5px 6px;font-weight:600;text-align:center;border:1px solid #1A2B45;color:#fff;background:#1A2B45;font-size:10px;text-transform:none;letter-spacing:0">'+h+'</th>').join('')+'</tr>';
+    const td=(v,a,st)=>'<td style="padding:3px 6px;border:1px solid #E2E8F0;text-align:'+(a||'left')+';white-space:nowrap;'+(st||'')+'">'+v+'</td>';
+    for(let i=0;i<ex.rows.length;i+=PER){
+      const body=ex.rows.slice(i,i+PER).map((r,j)=>{
+        const c=r.diff===null?'':r.diff<0?'color:#00A37A;font-weight:600':r.diff>0?'color:#D9363E;font-weight:600':'';
+        return '<tr style="background:'+(j%2?'#F7F9FC':'#fff')+';height:20px">'+td(r.date)+td(r.farm,'left','font-weight:600')+td(r.species)+td(r.type)+
+          td(r.size,'right')+td(f(r.weight,0),'right')+td(f(r.price,2),'right')+td(r.fcPrice===null?'—':f(r.fcPrice,0),'right')+td(r.fcType||'—')+
+          td(sgn(r.diff),'right',c)+td(r.diffPct===null?'—':sgn(r.diffPct)+'%','right',c)+td(r.diffVal===null?'—':(r.diffVal>0?'+':'')+f(r.diffVal,0),'right',c)+'</tr>';
+      }).join('');
+      pages.push('<div style="'+pageCss+'">'+title+'<table style="width:100%;border-collapse:collapse;font-size:10.5px">'+th+body+'</table>'+
+        '<div style="position:absolute;left:34px;bottom:14px;color:#7A8CA3;font-size:9.5px">ส่วนต่าง = ราคาซื้อจริง − ราคาคาดการณ์ (ติดลบ/สีเขียว = ซื้อถูกกว่าคาดการณ์, บวก/สีแดง = แพงกว่า)</div></div>');
+    }
+
+    if(document.fonts && document.fonts.ready) await document.fonts.ready;
+    const pdf=new jsPDF({orientation:'landscape',unit:'mm',format:'a4',compress:true});
+    for(let p=0;p<pages.length;p++){
+      if(btn) btn.textContent='⏳ PDF '+(p+1)+'/'+pages.length;
+      host.innerHTML=pages[p];
+      const canvas=await html2canvas(host.firstChild,{scale:1.5,backgroundColor:'#ffffff',width:W,height:H,windowWidth:W,logging:false,useCORS:true});
+      if(p) pdf.addPage();
+      pdf.addImage(canvas.toDataURL('image/jpeg',0.75),'JPEG',0,0,297,210,undefined,'FAST');
+      pdf.setFontSize(8); pdf.setTextColor(122,140,163);
+      pdf.text('Page '+(p+1)+' / '+pages.length, 287, 205, {align:'right'});
+    }
+    pdf.save(_rcFileTag(ex)+'.pdf');
+  }catch(e){
+    console.error('[KST] PDF export error', e);
+    alert('สร้าง PDF ไม่สำเร็จ: '+(e&&e.message?e.message:e)+'\nกรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่');
+  }finally{
+    if(host) host.remove();
+    if(btn){ btn.disabled=false; btn.textContent=btnTxt; }
+  }
 }
 
 /* ══════ TAB 4: PRICE FORECAST ══════ */
@@ -2383,7 +2530,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
 /* ── PWA: Register Service Worker ── */
 if ('serviceWorker' in navigator) {
   /* เวอร์ชัน cache ปัจจุบัน — ต้องตรงกับ CACHE_NAME ใน sw.js */
-  const KST_CACHE = 'kst-rm-v19';
+  const KST_CACHE = 'kst-rm-v20';
   /* เมื่อ Service Worker ตัวใหม่เข้าควบคุม (มีโค้ดใหม่) → reload หนึ่งครั้ง
      เพื่อโหลดไฟล์ล่าสุด ไม่ค้างโค้ดเก่าจาก cache */
   let _swReloaded = false;
